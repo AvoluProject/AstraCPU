@@ -12,6 +12,21 @@ It preserves the existing build script and generic-`virt` smoke test. It does no
 - A minimal AArch64 bare-metal guest that writes a UART marker on QEMU's generic `virt` machine.
 - A Termux runner for checking process startup and generic guest execution on a real ARM64 Android device.
 
+## Versioned output and release handling
+
+The Android workflow produces only the AstraCPU research package, not an APK and not the
+AstraVM ARM32 backend. The package includes the PIE executable, generic `virt` UART smoke
+guest, Termux runner, dependent sidecar libraries, manifest and checksums.
+
+Normal pushes and manual builds without a release tag upload a temporary Actions artifact.
+To publish a persistent experimental version, run **AstraCPU Android AArch64 TCG Build**
+manually and set the optional `release_tag` input (for example `v0.1.0-alpha.1`). The
+workflow creates or updates a GitHub prerelease and uploads the package, detached checksum
+and manifest. Leave the input empty for a build-only run.
+
+The current generic smoke target is a CPU execution check only. It must not be labelled as
+an Apple A11/T8015 implementation or a working iOS guest engine.
+
 ## What it does not prove
 
 - It is **not** a native Apple A11/T8015 CPU model.
