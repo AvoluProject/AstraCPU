@@ -1,0 +1,32 @@
+name: AstraCPU CI
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "scripts/**"
+      - "tests/**"
+      - "docs/**"
+      - ".github/workflows/ci.yml"
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check Bash script syntax
+        run: |
+          bash -n scripts/build-android-aarch64-tcg.sh
+          bash -n scripts/build-aarch64-virt-smoke-guest.sh
+      - name: Check Termux runner shell syntax
+        run: sh -n scripts/run-android-aarch64-smoke.sh
+      - name: Validate deterministic smoke guest marker
+        run: grep -F 'IDROID-X AARCH64 VIRT GUEST BOOT OK' tests/aarch64/virt-uart-smoke.S
+      - name: Validate build help
+        run: bash scripts/build-android-aarch64-tcg.sh --help
