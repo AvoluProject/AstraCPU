@@ -10,9 +10,15 @@ on:
       - "tests/aarch64/**"
       - ".github/workflows/android-tcg.yml"
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Optional prerelease tag, for example v0.1.0-alpha.1. Leave empty for an Actions artifact only."
+        required: false
+        type: string
+        default: ""
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: astracpu-android-tcg-${{ github.ref }}
@@ -98,6 +104,7 @@ jobs:
 
       - name: Build AArch64 TCG executable and generic guest
         env:
+          RELEASE_TAG: ${{ github.event.inputs.release_tag || '' }}
           QEMU_IOS: ${{ github.workspace }}/qemu-ios
           LT_INPUTS: ${{ env.CI_ROOT }}/builds
           LT_BUILD_ROOT: ${{ runner.temp }}/astracpu-build
@@ -107,26 +114,80 @@ jobs:
           JOBS: "4"
         run: |
           set -euo pipefail
+          VERSION="${RELEASE_TAG:-0.0.0-dev+${GITHUB_SHA:0:12}}"
+          if [[ -n "$RELEASE_TAG" && ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "Invalid release tag: $RELEASE_TAG (expected vMAJOR.MINOR.PATCH[-prerelease])" >&2
+            exit 2
+          fi
+          export ASTRACPU_VERSION="$VERSION"
           bash scripts/build-android-aarch64-tcg.sh --clean
           OUT="$LT_BUILD_ROOT/android/aarch64-tcg/arm64-v8a"
           bash scripts/build-aarch64-virt-smoke-guest.sh "$OUT"
           install -m 0755 scripts/run-android-aarch64-smoke.sh "$OUT/run-on-android.sh"
+          python3 - "$OUT" <<'PY'
+          import hashlib, json, os, pathlib, sys
+          root = pathlib.Path(sys.argv[1])
+          manifest_path = root / "aarch64-smoke-manifest.json"
+          manifest = json.loads(manifest_path.read_text())
+          manifest["version"] = os.environ["ASTRACPU_VERSION"]
+          manifest["component_id"] = "astracpu-android-aarch64-tcg"
+          manifest["source_repository"] = "https://github.com/AvoluProject/AstraCPU"
+          manifest["source_commit"] = os.environ["GITHUB_SHA"]
+          manifest["engine_binary_role"] = "standalone PIE child-process executable; not JNI shared library"
+          manifest["limitations"] = sorted(set(manifest.get("limitations", [])) | {
+              "no Apple A11/T8015 CPU model",
+              "no iPhone X D22AP board",
+              "generic virt bare-metal smoke guest only",
+              "not a verified iOS/XNU/SpringBoard boot"
+          }))
+          manifest_path.write_text(json.dumps(manifest, indent=2) + "\n")
+          PY
           (cd "$OUT" && find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS)
           test -s "$OUT/libqemu-system-aarch64.so"
           test -s "$OUT/virt-uart-smoke.bin"
           test -s "$OUT/aarch64-smoke-manifest.json"
+          mkdir -p "$LT_BUILD_ROOT/release"
+          PACKAGE="$LT_BUILD_ROOT/release/AstraCPU-Android-AArch64-TCG-$VERSION.tar.gz"
+          tar -C "$LT_BUILD_ROOT/android/aarch64-tcg" -czf "$PACKAGE" arm64-v8a
+          sha256sum "$PACKAGE" > "$PACKAGE.sha256"
+          cp "$OUT/aarch64-smoke-manifest.json" "$LT_BUILD_ROOT/release/"
           echo "## AstraCPU Android build" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Version: $VERSION" >> "$GITHUB_STEP_SUMMARY"
           echo "- QEMU revision: ${{ env.QEMU_IOS_REF }}" >> "$GITHUB_STEP_SUMMARY"
           echo "- Host ABI: arm64-v8a" >> "$GITHUB_STEP_SUMMARY"
           echo "- QEMU target: aarch64-softmmu" >> "$GITHUB_STEP_SUMMARY"
           echo "- Guest: generic virt bare-metal UART smoke only" >> "$GITHUB_STEP_SUMMARY"
           echo "- iPhone X/T8015 and iOS boot: not implemented or tested" >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Publish versioned AstraCPU prerelease
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.event.inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          PACKAGE="$LT_BUILD_ROOT/release/AstraCPU-Android-AArch64-TCG-$RELEASE_TAG.tar.gz"
+          NOTES="$RUNNER_TEMP/astracpu-release-notes.md"
+          cat > "$NOTES" <<'EOF'
+          AstraCPU AArch64 TCG Android research build.
+
+          Target: Android arm64-v8a host, QEMU aarch64-softmmu, generic virt bare-metal UART smoke guest.
+          This is not an Apple A11/T8015 CPU model, not an iPhone X board, and not an iOS bootable engine.
+          See aarch64-smoke-manifest.json and SHA-256 checksums for exact provenance.
+          EOF
+          if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" "$PACKAGE" "$PACKAGE.sha256" "$LT_BUILD_ROOT/release/aarch64-smoke-manifest.json" --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$RELEASE_TAG" "$PACKAGE" "$PACKAGE.sha256" "$LT_BUILD_ROOT/release/aarch64-smoke-manifest.json" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "AstraCPU $RELEASE_TAG" --notes-file "$NOTES" --prerelease
+          fi
+
       - name: Upload AstraCPU Android engine
         uses: actions/upload-artifact@v6
         with:
           name: AstraCPU-Android-arm64-${{ github.sha }}
-          path: ${{ runner.temp }}/astracpu-build/android/aarch64-tcg/arm64-v8a/
+          path: |
+            ${{ runner.temp }}/astracpu-build/android/aarch64-tcg/arm64-v8a/
+            ${{ runner.temp }}/astracpu-build/release/
           if-no-files-found: error
           retention-days: 14
           compression-level: 0
